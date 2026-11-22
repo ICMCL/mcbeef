@@ -1,0 +1,607 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>mcbeef · 3D 地图交互预览器</title>
+  <style>
+    :root {
+      --bg-panel: rgba(15, 23, 36, 0.86);
+      --border-panel: rgba(148, 184, 235, 0.24);
+      --accent: #fbbf24;
+      --accent-cyan: #38bdf8;
+      --text-main: #f1f5f9;
+      --text-dim: #94a3b8;
+    }
+    * { box-sizing: border-box; margin: 0; padding: 0; user-select: none; }
+    html, body { width: 100%; height: 100%; overflow: hidden; font-family: "Microsoft YaHei", system-ui, sans-serif; background: #0f172a; color: var(--text-main); }
+    #viewport { width: 100vw; height: 100vh; display: block; cursor: grab; background: linear-gradient(180deg, #4da6f7 0%, #bae6fd 58%, #67c6e3 100%); }
+    #viewport:active { cursor: grabbing; }
+
+    .panel {
+      position: fixed;
+      background: var(--bg-panel);
+      backdrop-filter: blur(10px);
+      border: 1px solid var(--border-panel);
+      border-radius: 12px;
+      padding: 12px 15px;
+      box-shadow: 0 10px 28px rgba(0, 0, 0, 0.35);
+      z-index: 10;
+    }
+    #top-left { top: 16px; left: 16px; max-width: 380px; }
+    #top-left h1 { font-size: 16px; color: var(--accent); margin-bottom: 4px; display: flex; align-items: center; gap: 8px; }
+    #scene-meta { font-size: 12px; color: var(--text-dim); margin-bottom: 10px; }
+
+    .btn-row { display: flex; flex-wrap: wrap; gap: 6px; margin-bottom: 10px; }
+    button {
+      background: rgba(56, 189, 248, 0.14);
+      color: var(--text-main);
+      border: 1px solid rgba(56, 189, 248, 0.35);
+      border-radius: 7px;
+      padding: 5px 10px;
+      font-size: 12px;
+      cursor: pointer;
+      transition: all 0.15s ease;
+    }
+    button:hover { background: rgba(56, 189, 248, 0.28); border-color: var(--accent-cyan); }
+    button.primary { background: rgba(251, 191, 36, 0.2); border-color: rgba(251, 191, 36, 0.55); color: #fde68a; font-weight: 600; }
+    button.primary:hover { background: rgba(251, 191, 36, 0.34); }
+
+    .control-group { margin-top: 8px; font-size: 12px; }
+    .control-group label { display: flex; justify-content: space-between; color: var(--text-dim); margin-bottom: 4px; }
+    .control-group input[type="range"] { width: 100%; accent-color: var(--accent); cursor: pointer; }
+
+    .toggles { display: flex; gap: 14px; margin-top: 10px; font-size: 12px; color: var(--text-main); }
+    .toggles label { display: flex; align-items: center; gap: 5px; cursor: pointer; }
+
+    #inspector {
+      bottom: 16px;
+      left: 16px;
+      min-width: 310px;
+      font-size: 13px;
+    }
+    #inspector .coord { font-family: Consolas, monospace; font-size: 15px; font-weight: 700; color: var(--accent-cyan); }
+    #inspector .block-id { font-family: Consolas, monospace; font-size: 12px; color: #e2e8f0; margin-top: 3px; word-break: break-all; }
+    #inspector .hint { font-size: 11px; color: var(--text-dim); margin-top: 5px; }
+
+    #help-bar {
+      bottom: 16px;
+      right: 16px;
+      font-size: 11px;
+      color: var(--text-dim);
+      line-height: 1.65;
+    }
+    #toast {
+      position: fixed;
+      top: 18px;
+      left: 50%;
+      transform: translateX(-50%);
+      background: rgba(16, 185, 129, 0.92);
+      color: #fff;
+      padding: 7px 16px;
+      border-radius: 999px;
+      font-size: 13px;
+      font-weight: 600;
+      opacity: 0;
+      pointer-events: none;
+      transition: opacity 0.2s ease;
+      z-index: 30;
+    }
+    #toast.show { opacity: 1; }
+  </style>
+</head>
+<body>
+  <canvas id="viewport"></canvas>
+
+  <div id="top-left" class="panel">
+    <h1>🥩 <span id="scene-title">正在加载 3D 地图…</span></h1>
+    <div id="scene-meta">Powered by misode/deepslate · 原生 26.3 模型与贴图</div>
+
+    <div id="preset-buttons" class="btn-row"></div>
+    <div class="btn-row">
+      <button id="btn-reset-slice">重置剖切</button>
+      <button id="btn-rebuild" class="primary" style="display:none;">🔄 重跑构建脚本并热刷新</button>
+    </div>
+
+    <div class="control-group">
+      <label><span>Y 轴顶层剖切（剥离屋顶看室内）</span><strong id="lbl-ymax">-</strong></label>
+      <input type="range" id="slider-ymax" min="0" max="32" value="32" />
+    </div>
+    <div class="control-group">
+      <label><span>Y 轴底层剖切</span><strong id="lbl-ymin">-</strong></label>
+      <input type="range" id="slider-ymin" min="0" max="32" value="0" />
+    </div>
+
+    <div class="toggles">
+      <label><input type="checkbox" id="chk-barriers" /> 显示隐形屏障 (Barrier)</label>
+      <label><input type="checkbox" id="chk-grid" /> 显示结构边界网格</label>
+    </div>
+  </div>
+
+  <div id="inspector" class="panel">
+    <div class="coord" id="hover-coord">鼠标指向方块查看世界坐标</div>
+    <div class="block-id" id="hover-block">-</div>
+    <div class="hint">单击选中方块即可复制精确坐标 `X Y Z` 到剪贴板</div>
+  </div>
+
+  <div id="help-bar" class="panel">
+    <div>🖱️ <b>左键拖拽</b>：360° 环绕旋转 ｜ <b>右键 / Shift+左键</b>：平移视角</div>
+    <div>⚙️ <b>滚轮</b>：远近缩放 ｜ ⌨️ <b>WASD + Space/C</b>：自由飞行漫游</div>
+  </div>
+
+  <div id="toast">已复制坐标</div>
+
+  <script src="/gl-matrix.min.js"></script>
+  <script src="/deepslate.min.js"></script>
+  <script>
+    const { mat4, vec3 } = window.glMatrix;
+    const {
+      BlockDefinition,
+      BlockModel,
+      Identifier,
+      Structure,
+      StructureRenderer,
+      TextureAtlas,
+    } = window.deepslate;
+
+    const canvas = document.getElementById('viewport');
+    const gl = canvas.getContext('webgl', { antialias: true, alpha: true });
+
+    let scene = null;
+    let resources = null;
+    let renderer = null;
+    let currentStructure = null;
+    let voxelLookup = new Map(); // "lx,ly,lz" -> palIdx
+    let yMinWorld = 0, yMaxWorld = 100;
+    let sliceYMin = 0, sliceYMax = 100;
+    let hoveredLocal = null;
+
+    // Orbit + Fly Camera State (in local structure space: worldPos - origin)
+    const camState = {
+      target: vec3.fromValues(16, 8, 16),
+      yaw: -0.75,
+      pitch: 0.52,
+      dist: 48.0,
+      fovDeg: 50.0,
+    };
+    const keysDown = new Set();
+
+    function showToast(msg) {
+      const el = document.getElementById('toast');
+      el.textContent = msg;
+      el.classList.add('show');
+      setTimeout(() => el.classList.remove('show'), 1600);
+    }
+
+    function upperPow2(v) {
+      let p = 1;
+      while (p < v) p <<= 1;
+      return p;
+    }
+
+    async function buildHighResAtlas(texDataUrls) {
+      const ids = Object.keys(texDataUrls);
+      const gridW = Math.max(2, upperPow2(Math.ceil(Math.sqrt(ids.length + 1))));
+      const cellPx = 64; // Preserves both 16x16 block textures (4x nearest) and 64x64 chest/banner sheets!
+      const canvasPx = gridW * cellPx;
+      const c = document.createElement('canvas');
+      c.width = canvasPx;
+      c.height = canvasPx;
+      const ctx = c.getContext('2d');
+      ctx.imageSmoothingEnabled = false;
+
+      // Slot 0: missing magenta/black checker
+      ctx.fillStyle = '#000';
+      ctx.fillRect(0, 0, cellPx, cellPx);
+      ctx.fillStyle = '#f800f8';
+      ctx.fillRect(0, 0, cellPx / 2, cellPx / 2);
+      ctx.fillRect(cellPx / 2, cellPx / 2, cellPx / 2, cellPx / 2);
+
+      const idMap = {};
+      const step = 1 / gridW;
+      await Promise.all(ids.map((id, idx) => new Promise((resolve) => {
+        const slot = idx + 1;
+        const u = slot % gridW;
+        const v = Math.floor(slot / gridW);
+        idMap[id] = [u * step, v * step, (u + 1) * step, (v + 1) * step];
+        const img = new Image();
+        img.onload = () => {
+          ctx.drawImage(img, 0, 0, img.width, img.height, u * cellPx, v * cellPx, cellPx, cellPx);
+          resolve();
+        };
+        img.onerror = () => resolve();
+        img.src = texDataUrls[id];
+      })));
+
+      return new TextureAtlas(ctx.getImageData(0, 0, canvasPx, canvasPx), idMap);
+    }
+
+    async function createResources(data) {
+      const atlas = await buildHighResAtlas(data.textures);
+      const defs = {};
+      for (const [id, json] of Object.entries(data.blockstates)) {
+        defs[id] = BlockDefinition.fromJson(json);
+      }
+      const models = {};
+      for (const [id, json] of Object.entries(data.models)) {
+        models[id] = BlockModel.fromJson(json);
+      }
+      const modelProvider = {
+        getBlockModel: (id) => models[id.toString()] ?? null,
+      };
+      for (const m of Object.values(models)) {
+        m.flatten(modelProvider);
+      }
+      return {
+        getBlockDefinition: (id) => defs[id.toString()] ?? null,
+        getBlockModel: (id) => models[id.toString()] ?? null,
+        getTextureUV: (id) => atlas.getTextureUV(id),
+        getTextureAtlas: () => atlas.getTextureAtlas(),
+        getPixelSize: () => atlas.getPixelSize(),
+        getBlockFlags: (id) => data.blockFlags[id.toString()] ?? { opaque: true },
+        getBlockProperties: (id) => data.blockProps[id.toString()] ?? null,
+        getDefaultBlockProperties: (id) => data.defaultProps[id.toString()] ?? null,
+      };
+    }
+
+    function rebuildSlicedStructure() {
+      if (!scene) return;
+      const struct = new Structure(scene.size);
+      voxelLookup.clear();
+      const [ox, oy, oz] = scene.origin;
+      const showBarriers = document.getElementById('chk-barriers').checked;
+      const arr = scene.blocks;
+      for (let i = 0; i < arr.length; i += 4) {
+        const lx = arr[i], ly = arr[i + 1], lz = arr[i + 2], pidx = arr[i + 3];
+        const wy = oy + ly;
+        if (wy < sliceYMin || wy > sliceYMax) continue;
+        const entry = scene.palette[pidx];
+        if (!showBarriers && entry.name === 'minecraft:barrier') continue;
+        struct.addBlock([lx, ly, lz], entry.name, entry.props);
+        voxelLookup.set(`${lx},${ly},${lz}`, pidx);
+      }
+      currentStructure = struct;
+      if (!renderer) {
+        renderer = new StructureRenderer(gl, struct, resources, { useInvisibleBlockBuffer: true, chunkSize: 16 });
+      } else {
+        renderer.setStructure(struct);
+      }
+      renderer.useInvisibleBlocks = showBarriers;
+    }
+
+    function getCameraPos() {
+      const cp = Math.cos(camState.pitch);
+      return vec3.fromValues(
+        camState.target[0] + camState.dist * cp * Math.sin(camState.yaw),
+        camState.target[1] + camState.dist * Math.sin(camState.pitch),
+        camState.target[2] + camState.dist * cp * Math.cos(camState.yaw)
+      );
+    }
+
+    function setCameraFromWorldShot(camWorld, lookWorld, fov) {
+      const [ox, oy, oz] = scene.origin;
+      const lc = [camWorld[0] - ox, camWorld[1] - oy, camWorld[2] - oz];
+      const lt = [lookWorld[0] - ox, lookWorld[1] - oy, lookWorld[2] - oz];
+      vec3.set(camState.target, lt[0], lt[1], lt[2]);
+      const dx = lc[0] - lt[0], dy = lc[1] - lt[1], dz = lc[2] - lt[2];
+      camState.dist = Math.max(2.0, Math.hypot(dx, dy, dz));
+      camState.pitch = Math.asin(Math.max(-0.98, Math.min(0.98, dy / camState.dist)));
+      camState.yaw = Math.atan2(dx, dz);
+      if (fov) camState.fovDeg = fov;
+    }
+
+    function applyDefaultOverview() {
+      const [sx, sy, sz] = scene.size;
+      vec3.set(camState.target, sx * 0.5, sy * 0.42, sz * 0.5);
+      camState.dist = Math.max(sx, sz) * 1.15;
+      camState.yaw = -0.78;
+      camState.pitch = 0.52;
+    }
+
+    async function loadScene(url = '/api/scene', method = 'GET') {
+      const res = await fetch(url, { method });
+      const data = await res.json();
+      if (data.error) throw new Error(data.error);
+      const firstLoad = !scene;
+      scene = data;
+      resources = await createResources(data);
+      renderer = null;
+
+      const [ox, oy, oz] = data.origin;
+      const [sx, sy, sz] = data.size;
+      yMinWorld = oy;
+      yMaxWorld = oy + sy - 1;
+      if (firstLoad) {
+        sliceYMin = yMinWorld;
+        sliceYMax = yMaxWorld;
+      }
+
+      document.getElementById('scene-title').textContent = data.title;
+      document.title = `${data.title} · mcbeef 3D Web Viewer`;
+      document.getElementById('scene-meta').textContent =
+        `尺寸 ${sx} × ${sz} × ${sy} 格 ｜ 非空方块 ${(data.blocks.length / 4).toLocaleString()} 个`;
+
+      const sMax = document.getElementById('slider-ymax');
+      const sMin = document.getElementById('slider-ymin');
+      sMax.min = sMin.min = yMinWorld;
+      sMax.max = sMin.max = yMaxWorld;
+      sMax.value = sliceYMax;
+      sMin.value = sliceYMin;
+      document.getElementById('lbl-ymax').textContent = `Y ≤ ${sliceYMax}`;
+      document.getElementById('lbl-ymin').textContent = `Y ≥ ${sliceYMin}`;
+
+      document.getElementById('btn-rebuild').style.display = data.can_rebuild ? 'inline-block' : 'none';
+
+      const presetBox = document.getElementById('preset-buttons');
+      presetBox.innerHTML = '';
+      const addPreset = (label, fn) => {
+        const b = document.createElement('button');
+        b.textContent = label;
+        b.onclick = fn;
+        presetBox.appendChild(b);
+      };
+      if (data.shots && data.shots.length > 0) {
+        data.shots.forEach((s, idx) => {
+          addPreset(`📷 ${s.label}`, () => setCameraFromWorldShot(s.cam, s.look_at, s.fov));
+        });
+        if (firstLoad) setCameraFromWorldShot(data.shots[0].cam, data.shots[0].look_at, data.shots[0].fov);
+      } else {
+        addPreset('🏝 45° 全景', applyDefaultOverview);
+        if (firstLoad) applyDefaultOverview();
+      }
+      addPreset('📐 正俯视平面', () => {
+        vec3.set(camState.target, sx * 0.5, sy * 0.4, sz * 0.5);
+        camState.yaw = 0;
+        camState.pitch = 1.53;
+        camState.dist = Math.max(sx, sz) * 1.15;
+      });
+
+      rebuildSlicedStructure();
+    }
+
+    // Fast 3D Amanatides & Woo Voxel Raycast for exact mouse block picking
+    function raycastMouseBlock(clientX, clientY) {
+      if (!scene || !currentStructure) return null;
+      const rect = canvas.getBoundingClientRect();
+      const ndcX = ((clientX - rect.left) / rect.width) * 2 - 1;
+      const ndcY = 1 - ((clientY - rect.top) / rect.height) * 2;
+
+      const eye = getCameraPos();
+      const fwd = vec3.normalize(vec3.create(), vec3.sub(vec3.create(), camState.target, eye));
+      const worldUp = Math.abs(fwd[1]) > 0.99 ? vec3.fromValues(0, 0, -1) : vec3.fromValues(0, 1, 0);
+      const right = vec3.normalize(vec3.create(), vec3.cross(vec3.create(), fwd, worldUp));
+      const up = vec3.cross(vec3.create(), right, fwd);
+
+      // deepslate Renderer uses vertical fov = 70 deg (1.2217 rad) in getPerspective()
+      const halfH = Math.tan((70 * Math.PI / 180) * 0.5);
+      const halfW = halfH * (canvas.width / Math.max(1, canvas.height));
+
+      const rd = vec3.normalize(vec3.create(), [
+        fwd[0] + ndcX * halfW * right[0] + ndcY * halfH * up[0],
+        fwd[1] + ndcX * halfW * right[1] + ndcY * halfH * up[1],
+        fwd[2] + ndcX * halfW * right[2] + ndcY * halfH * up[2],
+      ]);
+
+      const [sx, sy, sz] = scene.size;
+      let tMin = 0.05, tMax = 500.0;
+      for (let a = 0; a < 3; a++) {
+        const bMax = a === 0 ? sx : (a === 1 ? sy : sz);
+        if (Math.abs(rd[a]) < 1e-6) {
+          if (eye[a] < 0 || eye[a] > bMax) return null;
+        } else {
+          let t1 = (0 - eye[a]) / rd[a];
+          let t2 = (bMax - eye[a]) / rd[a];
+          if (t1 > t2) [t1, t2] = [t2, t1];
+          tMin = Math.max(tMin, t1);
+          tMax = Math.min(tMax, t2);
+          if (tMin > tMax) return null;
+        }
+      }
+
+      const start = [eye[0] + rd[0] * (tMin + 1e-4), eye[1] + rd[1] * (tMin + 1e-4), eye[2] + rd[2] * (tMin + 1e-4)];
+      let vx = Math.max(0, Math.min(sx - 1, Math.floor(start[0])));
+      let vy = Math.max(0, Math.min(sy - 1, Math.floor(start[1])));
+      let vz = Math.max(0, Math.min(sz - 1, Math.floor(start[2])));
+
+      const stepX = rd[0] >= 0 ? 1 : -1;
+      const stepY = rd[1] >= 0 ? 1 : -1;
+      const stepZ = rd[2] >= 0 ? 1 : -1;
+      const tDeltaX = Math.abs(rd[0]) < 1e-6 ? 1e9 : Math.abs(1 / rd[0]);
+      const tDeltaY = Math.abs(rd[1]) < 1e-6 ? 1e9 : Math.abs(1 / rd[1]);
+      const tDeltaZ = Math.abs(rd[2]) < 1e-6 ? 1e9 : Math.abs(1 / rd[2]);
+
+      let tMaxX = Math.abs(rd[0]) < 1e-6 ? 1e9 : ((vx + (rd[0] >= 0 ? 1 : 0) - start[0]) / rd[0]);
+      let tMaxY = Math.abs(rd[1]) < 1e-6 ? 1e9 : ((vy + (rd[1] >= 0 ? 1 : 0) - start[1]) / rd[1]);
+      let tMaxZ = Math.abs(rd[2]) < 1e-6 ? 1e9 : ((vz + (rd[2] >= 0 ? 1 : 0) - start[2]) / rd[2]);
+
+      for (let i = 0; i < sx + sy + sz + 8; i++) {
+        if (vx < 0 || vx >= sx || vy < 0 || vy >= sy || vz < 0 || vz >= sz) break;
+        const pidx = voxelLookup.get(`${vx},${vy},${vz}`);
+        if (pidx !== undefined) {
+          return { local: [vx, vy, vz], pidx };
+        }
+        if (tMaxX < tMaxY && tMaxX < tMaxZ) {
+          vx += stepX; tMaxX += tDeltaX;
+        } else if (tMaxY < tMaxZ) {
+          vy += stepY; tMaxY += tDeltaY;
+        } else {
+          vz += stepZ; tMaxZ += tDeltaZ;
+        }
+      }
+      return null;
+    }
+
+    // Mouse & Keyboard Interaction
+    let dragMode = null;
+    let lastX = 0, lastY = 0, movedDist = 0;
+
+    canvas.addEventListener('contextmenu', (e) => e.preventDefault());
+    canvas.addEventListener('mousedown', (e) => {
+      lastX = e.clientX;
+      lastY = e.clientY;
+      movedDist = 0;
+      dragMode = (e.button === 2 || e.button === 1 || e.shiftKey) ? 'pan' : 'orbit';
+    });
+    window.addEventListener('mouseup', (e) => {
+      if (dragMode && movedDist < 5 && e.target === canvas && scene) {
+        const hit = raycastMouseBlock(e.clientX, e.clientY);
+        if (hit) {
+          const [ox, oy, oz] = scene.origin;
+          const coordText = `${ox + hit.local[0]} ${oy + hit.local[1]} ${oz + hit.local[2]}`;
+          navigator.clipboard?.writeText(coordText);
+          showToast(`已复制坐标: ${coordText}`);
+        }
+      }
+      dragMode = null;
+    });
+    window.addEventListener('mousemove', (e) => {
+      const dx = e.clientX - lastX;
+      const dy = e.clientY - lastY;
+      lastX = e.clientX;
+      lastY = e.clientY;
+      movedDist += Math.hypot(dx, dy);
+
+      if (dragMode === 'orbit') {
+        camState.yaw -= dx * 0.0065;
+        camState.pitch = Math.max(-1.53, Math.min(1.53, camState.pitch + dy * 0.0065));
+      } else if (dragMode === 'pan') {
+        const eye = getCameraPos();
+        const fwd = vec3.normalize(vec3.create(), vec3.sub(vec3.create(), camState.target, eye));
+        const worldUp = Math.abs(fwd[1]) > 0.99 ? vec3.fromValues(0, 0, -1) : vec3.fromValues(0, 1, 0);
+        const right = vec3.normalize(vec3.create(), vec3.cross(vec3.create(), fwd, worldUp));
+        const up = vec3.cross(vec3.create(), right, fwd);
+        const scale = camState.dist * 0.0016;
+        vec3.scaleAndAdd(camState.target, camState.target, right, -dx * scale);
+        vec3.scaleAndAdd(camState.target, camState.target, up, dy * scale);
+      } else if (e.target === canvas) {
+        const hit = raycastMouseBlock(e.clientX, e.clientY);
+        if (hit && scene) {
+          hoveredLocal = hit.local;
+          const [ox, oy, oz] = scene.origin;
+          const wx = ox + hit.local[0], wy = oy + hit.local[1], wz = oz + hit.local[2];
+          const entry = scene.palette[hit.pidx];
+          const pKeys = Object.keys(entry.props);
+          const pStr = pKeys.length ? `[${pKeys.map(k => `${k}=${entry.props[k]}`).join(',')}]` : '';
+          document.getElementById('hover-coord').textContent = `X: ${wx}   Y: ${wy}   Z: ${wz}`;
+          document.getElementById('hover-block').textContent = `${entry.name}${pStr}`;
+        } else {
+          hoveredLocal = null;
+          document.getElementById('hover-coord').textContent = '鼠标指向方块查看世界坐标';
+          document.getElementById('hover-block').textContent = '-';
+        }
+      }
+    });
+
+    canvas.addEventListener('wheel', (e) => {
+      e.preventDefault();
+      camState.dist = Math.max(1.5, Math.min(260.0, camState.dist * (1 + e.deltaY * 0.0011)));
+    }, { passive: false });
+
+    window.addEventListener('keydown', (e) => keysDown.add(e.code));
+    window.addEventListener('keyup', (e) => keysDown.delete(e.code));
+
+    // UI Controls (coalesce rapid slider input via requestAnimationFrame)
+    let sliceRaf = 0;
+    function scheduleSliceRebuild() {
+      if (!sliceRaf) {
+        sliceRaf = requestAnimationFrame(() => {
+          sliceRaf = 0;
+          rebuildSlicedStructure();
+        });
+      }
+    }
+    document.getElementById('slider-ymax').addEventListener('input', (e) => {
+      sliceYMax = Math.max(sliceYMin, parseInt(e.target.value, 10));
+      e.target.value = sliceYMax;
+      document.getElementById('lbl-ymax').textContent = `Y ≤ ${sliceYMax}`;
+      scheduleSliceRebuild();
+    });
+    document.getElementById('slider-ymin').addEventListener('input', (e) => {
+      sliceYMin = Math.min(sliceYMax, parseInt(e.target.value, 10));
+      e.target.value = sliceYMin;
+      document.getElementById('lbl-ymin').textContent = `Y ≥ ${sliceYMin}`;
+      scheduleSliceRebuild();
+    });
+    document.getElementById('btn-reset-slice').addEventListener('click', () => {
+      sliceYMin = yMinWorld;
+      sliceYMax = yMaxWorld;
+      document.getElementById('slider-ymin').value = sliceYMin;
+      document.getElementById('slider-ymax').value = sliceYMax;
+      document.getElementById('lbl-ymin').textContent = `Y ≥ ${sliceYMin}`;
+      document.getElementById('lbl-ymax').textContent = `Y ≤ ${sliceYMax}`;
+      rebuildSlicedStructure();
+    });
+    document.getElementById('chk-barriers').addEventListener('change', rebuildSlicedStructure);
+    document.getElementById('btn-rebuild').addEventListener('click', async () => {
+      const btn = document.getElementById('btn-rebuild');
+      btn.disabled = true;
+      btn.textContent = '⏳ 正在构建…';
+      try {
+        await loadScene('/api/rebuild', 'POST');
+        showToast('已重新生成 .mca 并热刷新场景！');
+      } catch (err) {
+        alert('构建失败: ' + err.message);
+      } finally {
+        btn.disabled = false;
+        btn.textContent = '🔄 重跑构建脚本并热刷新';
+      }
+    });
+
+    function resize() {
+      const dpr = window.devicePixelRatio || 1;
+      const w = Math.floor(window.innerWidth * dpr);
+      const h = Math.floor(window.innerHeight * dpr);
+      if (canvas.width !== w || canvas.height !== h) {
+        canvas.width = w;
+        canvas.height = h;
+      }
+      if (renderer) renderer.setViewport(0, 0, canvas.width, canvas.height);
+    }
+    window.addEventListener('resize', resize);
+
+    let lastFrame = performance.now();
+    function tick(now) {
+      const dt = Math.min(0.1, (now - lastFrame) / 1000);
+      lastFrame = now;
+
+      if (keysDown.size > 0) {
+        const speed = Math.max(8.0, camState.dist * 0.45) * dt;
+        const fx = -Math.sin(camState.yaw), fz = -Math.cos(camState.yaw);
+        const rx = Math.cos(camState.yaw), rz = -Math.sin(camState.yaw);
+        if (keysDown.has('KeyW')) { camState.target[0] += fx * speed; camState.target[2] += fz * speed; }
+        if (keysDown.has('KeyS')) { camState.target[0] -= fx * speed; camState.target[2] -= fz * speed; }
+        if (keysDown.has('KeyD')) { camState.target[0] += rx * speed; camState.target[2] += rz * speed; }
+        if (keysDown.has('KeyA')) { camState.target[0] -= rx * speed; camState.target[2] -= rz * speed; }
+        if (keysDown.has('Space') || keysDown.has('KeyE')) { camState.target[1] += speed; }
+        if (keysDown.has('KeyC') || keysDown.has('KeyQ')) { camState.target[1] -= speed; }
+      }
+
+      resize();
+      gl.clearColor(0, 0, 0, 0);
+      gl.clear(gl.COLOR_BUFFER_BIT | gl.DEPTH_BUFFER_BIT);
+
+      if (renderer) {
+        const eye = getCameraPos();
+        const worldUp = Math.abs(Math.sin(camState.pitch)) > 0.99 ? [0, 0, -1] : [0, 1, 0];
+        const view = mat4.lookAt(mat4.create(), eye, camState.target, worldUp);
+
+        if (document.getElementById('chk-grid').checked) {
+          renderer.drawGrid(view);
+        }
+        renderer.drawStructure(view);
+        if (document.getElementById('chk-barriers').checked) {
+          renderer.drawInvisibleBlocks(view);
+        }
+        if (hoveredLocal) {
+          renderer.drawOutline(view, hoveredLocal);
+        }
+      }
+      requestAnimationFrame(tick);
+    }
+
+    loadScene().then(() => requestAnimationFrame(tick)).catch((err) => {
+      document.getElementById('scene-title').textContent = '加载失败: ' + err.message;
+    });
+  </script>
+</body>
+</html>

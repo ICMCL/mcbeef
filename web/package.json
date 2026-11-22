@@ -1,0 +1,12 @@
+{
+  "name": "mcbeef-web-vendor",
+  "private": true,
+  "description": "WebGL vendor dependencies (misode/deepslate + gl-matrix) bundled into src/mcbeef/web/static/",
+  "dependencies": {
+    "deepslate": "^0.27.3",
+    "gl-matrix": "^3.3.0"
+  },
+  "scripts": {
+    "sync-static": "node -e \"const fs=require('fs');fs.copyFileSync('node_modules/deepslate/dist/deepslate.umd.cjs','../src/mcbeef/web/static/deepslate.min.js');fs.copyFileSync('node_modules/gl-matrix/gl-matrix-min.js','../src/mcbeef/web/static/gl-matrix.min.js');\""
+  }
+}
