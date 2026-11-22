@@ -3,6 +3,7 @@ __pycache__/
 *.egg-info/
 /build/
 /dist/
+/previews/
 .venv/
 .DS_Store
 /web/node_modules/

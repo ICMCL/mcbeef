@@ -86,6 +86,7 @@ def scaffold_bound_project(
     _write(
         root / ".gitignore",
         """/dist/
+/previews/
 *.zip
 __pycache__/
 *.py[cod]
