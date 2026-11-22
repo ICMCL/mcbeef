@@ -142,13 +142,16 @@ def deploy_project(
     template_world = cfg.root / "world"
 
     if pull_map:
-        src_reg = target_save / "dimensions" / "minecraft" / "overworld" / "region"
-        if not src_reg.exists():
-            raise FileNotFoundError(f"Live save region folder not found: {src_reg}")
-        dst_reg = template_world / "dimensions" / "minecraft" / "overworld" / "region"
-        if dst_reg.exists():
-            shutil.rmtree(dst_reg)
-        shutil.copytree(src_reg, dst_reg)
+        src_dims = sorted((target_save / "dimensions").glob("*/*/region"))
+        if not src_dims:
+            raise FileNotFoundError(f"Live save region folders not found under: {target_save / 'dimensions'}")
+        for src_reg in src_dims:
+            rel = src_reg.relative_to(target_save)
+            dst_reg = template_world / rel
+            if dst_reg.exists():
+                shutil.rmtree(dst_reg)
+            dst_reg.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copytree(src_reg, dst_reg)
         render_project_previews(cfg, template_world, jar_path=env.client_jar)
         if (template_world / "icon.png").is_file():
             shutil.copy2(template_world / "icon.png", target_save / "icon.png")

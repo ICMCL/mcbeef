@@ -145,13 +145,17 @@ def _pack_indices_u64(indices: np.ndarray, bits: int) -> LongArray:
     padded[:n_items] = indices.astype(np.uint64)
     mat = padded.reshape(n_longs, per_long)
     shifts = (np.arange(per_long, dtype=np.uint64) * np.uint64(bits))[None, :]
-    packed_u64 = np.bitwise_or.reduce(mat << shifts, axis=1)
-    return LongArray(packed_u64.view(np.int64).tolist())
+    packed_i64 = np.bitwise_or.reduce(mat << shifts, axis=1).view(np.int64)
+    return LongArray(raw_be=packed_i64.astype(">i8", copy=False).tobytes())
 
 
-def _unpack_indices_u64(longs: list[int], n_items: int, bits: int) -> np.ndarray:
+def _unpack_indices_u64(longs: LongArray | list[int], n_items: int, bits: int) -> np.ndarray:
     per_long = 64 // bits
-    arr_u64 = np.array(longs, dtype=np.int64).view(np.uint64)
+    raw_b = getattr(longs, "raw_be", None)
+    if raw_b is not None:
+        arr_u64 = np.frombuffer(raw_b, dtype=">u8")
+    else:
+        arr_u64 = np.array(longs, dtype=np.int64).view(np.uint64)
     shifts = (np.arange(per_long, dtype=np.uint64) * np.uint64(bits))[None, :]
     mask = np.uint64((1 << bits) - 1)
     unpacked = ((arr_u64[:, None] >> shifts) & mask).reshape(-1)
@@ -464,7 +468,7 @@ def read_voxels_from_world(
                                     voxels[(wx, wy, wz)] = pal[0]
                 else:
                     data_longs = bs.get("data")
-                    if not data_longs:
+                    if data_longs is None or (not data_longs and not getattr(data_longs, "raw_be", None)):
                         continue
                     bits = max(4, (len(pal) - 1).bit_length())
                     indices = _unpack_indices_u64(data_longs, 4096, bits)

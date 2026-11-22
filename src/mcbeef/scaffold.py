@@ -122,21 +122,26 @@ __pycache__/
 ## 常用开发命令
 
 ```powershell
+cd {slug}
+
 # 1. 构建 .mca 地图并渲染 3D 预览图
-mcbeef build {slug}
+mcbeef build
 
-# 2. 跑原版 26.3 无头服务端自动化验证
-mcbeef test {slug}
+# 2. 打开 60 FPS 网页 3D 交互预览器（基于 misode/deepslate）
+mcbeef web
 
-# 3. 部署到本地客户端版本隔离 saves/{slug}（默认保留游戏内手工改图，加 --overwrite-map 强制覆盖地图）
-mcbeef deploy {slug} --zip
+# 3. 跑原版 26.3 无头服务端自动化验证
+mcbeef test
 
-# 4. 将游戏内创造模式手工修改的区块拉回仓库 world/ 并更新预览图
-mcbeef deploy {slug} --pull-map
+# 4. 同步到本机启动器 saves/{slug}（默认保留游戏内手工改图，加 --overwrite-map 强制覆盖地图）
+mcbeef deploy
+
+# 5. 导出独立可分享的完整存档压缩包 dist/{slug}-26.3-world.zip
+mcbeef package
 ```""",
     )
 
-    # 3. Map builder & deploy wrapper
+    # 3. Map builder
     _write(
         root / "tools" / "build_map.py",
         f'''"""Procedural map builder for {title} (`{slug}`)."""
@@ -170,10 +175,10 @@ def build_voxel_world() -> tuple[VoxelBuilder, list[str]]:
     b.walls_rect(-13, 68, -11, 13, 70, 11, "barrier")
 
     # 3. Dynamic inner arena floor (recorded to arena/floor.mcfunction AND written to .mca)
-    b.clear_cmds()
-    b.fill(-12, 64, -10, 12, 64, 10, "smooth_sandstone", record_cmd=True)
-    b.fill(-1, 64, -10, 1, 64, 10, "polished_sulfur", record_cmd=True)
-    b.setblock(0, 64, 0, "ochre_froglight", record_cmd=True)
+    with b.record_commands():
+        b.fill(-12, 64, -10, 12, 64, 10, "smooth_sandstone")
+        b.fill(-1, 64, -10, 1, 64, 10, "polished_sulfur")
+        b.setblock(0, 64, 0, "ochre_froglight")
     floor_cmds = b.clear_cmds()
 
     # 4. Elevated North overlook lobby (static .mca, deck y=68, standing Y=69/70)
@@ -189,7 +194,7 @@ def build_voxel_world() -> tuple[VoxelBuilder, list[str]]:
 
     b.fill(-15, 69, -21, 15, 74, -21, "smooth_sandstone")
     b.fill(-15, 72, -21, 15, 72, -21, "chiseled_sandstone")
-    for px in (-10, -5, 0, 5, 10):
+    for px in (-10, -5, 5, 10):
         b.setblock(px, 73, -20, "ochre_froglight")
     b.fill(-15, 75, -22, 15, 75, -20, "yellow_terracotta")
     b.walls_rect(-15, 69, -22, 15, 74, -11, "barrier")
@@ -298,6 +303,11 @@ execute in minecraft:overworld run forceload add -48 -48 47 47
 scoreboard players set #lobby_synced {ns}_var 0""",
     )
     _write(
+        fn_dir / "util" / "item.mcfunction",
+        f"""execute unless data entity @s Item.components."minecraft:custom_data".{ns}_kit run return 0
+kill @s""",
+    )
+    _write(
         fn_dir / "tick.mcfunction",
         f"""execute unless score #lobby_synced {ns}_var matches 1 in minecraft:overworld if loaded 0 64 0 run function {ns}:internal/world_boot
 
@@ -305,6 +315,7 @@ scoreboard players add #gt {ns}_var 1
 execute as @a[tag=!{ns}_seen] run function {ns}:lobby/welcome
 scoreboard players enable @a[tag=!{ns}_ingame] {ns}_cfg
 execute as @a[scores={{{ns}_cfg=1..}}] run function {ns}:cfg/open
+execute as @e[type=item] run function {ns}:util/item
 
 execute in minecraft:overworld run function {ns}:lobby/tick
 execute if score #state {ns}_var matches 1..2 in minecraft:overworld run function {ns}:game/tick""",

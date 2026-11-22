@@ -5,7 +5,6 @@ Automatically resolves 1000+ block textures directly from any local Minecraft `.
 """
 from __future__ import annotations
 
-import argparse
 import io
 import json
 import os
@@ -265,7 +264,7 @@ def build_scene_arrays(
             base = bid_full.split(":", 1)[1]
             if base in SKIP_RENDER_BLOCKS:
                 continue
-            key = f"{base}[lit={props['lit']}]" if "lit" in props else base
+            key = f"{base}|{','.join(f'{k}={props[k]}' for k in sorted(props))}" if props else base
             tid = spec_to_id.get(key)
             if tid is None:
                 tid = len(atlas_list)
@@ -386,48 +385,98 @@ def raytrace_scene(
     t_delta = inv_abs
 
     n_rays = flat_idx.size
-    active = np.arange(n_rays, dtype=np.int32)
+    # Structure-of-Arrays (SoA) 1D active buffers for cache-friendly DDA marching
+    act_idx = np.arange(n_rays, dtype=np.int32)
+    vx, vy, vz = vox[:, 0].copy(), vox[:, 1].copy(), vox[:, 2].copy()
+    sx, sy, sz = step[:, 0].copy(), step[:, 1].copy(), step[:, 2].copy()
+    tx, ty, tz = t_max_axis[:, 0].copy(), t_max_axis[:, 1].copy(), t_max_axis[:, 2].copy()
+    dx, dy, dz = t_delta[:, 0].copy(), t_delta[:, 1].copy(), t_delta[:, 2].copy()
+    cur_axis = np.ones(n_rays, dtype=np.int8)
+    cur_t = t_start.copy()
+
     hit_id = np.zeros(n_rays, dtype=np.int16)
     hit_axis = np.ones(n_rays, dtype=np.int8)
     hit_t = t_start.copy()
     water_tint_mask = np.zeros(n_rays, dtype=bool)
-    last_axis = np.ones(n_rays, dtype=np.int8)
 
-    water_id_arr = np.array(list(water_ids), dtype=np.int16)
+    max_id = atlas.shape[0]
+    water_mask = np.zeros(max_id, dtype=bool)
+    for wid in water_ids:
+        if 0 <= wid < max_id:
+            water_mask[wid] = True
+    emissive_mask = np.zeros(max_id, dtype=bool)
+    for eid in emissive_ids:
+        if 0 <= eid < max_id:
+            emissive_mask[eid] = True
+    occluder_mask = np.ones(max_id, dtype=bool)
+    occluder_mask[0] = False
+    occluder_mask &= ~water_mask
 
-    for _ in range(max_steps):
-        if active.size == 0:
+    flat_grid = grid.ravel()
+    st_x, st_y = gy * gz, gz
+
+    for step_idx in range(max_steps):
+        if act_idx.size == 0:
             break
-        vx, vy, vz = vox[active, 0], vox[active, 1], vox[active, 2]
         in_b = (vx >= 0) & (vx < gx) & (vy >= 0) & (vy < gy) & (vz >= 0) & (vz < gz)
-        if not np.any(in_b):
-            break
-        active = active[in_b]
-        vx, vy, vz = vox[active, 0], vox[active, 1], vox[active, 2]
+        if not np.all(in_b):
+            if not np.any(in_b):
+                break
+            if step_idx % 4 == 0 or np.count_nonzero(in_b) < act_idx.size * 0.85:
+                act_idx = act_idx[in_b]
+                vx, vy, vz = vx[in_b], vy[in_b], vz[in_b]
+                sx, sy, sz = sx[in_b], sy[in_b], sz[in_b]
+                tx, ty, tz = tx[in_b], ty[in_b], tz[in_b]
+                dx, dy, dz = dx[in_b], dy[in_b], dz[in_b]
+                cur_axis = cur_axis[in_b]
+                cur_t = cur_t[in_b]
+                cell = flat_grid[vx * st_x + vy * st_y + vz]
+            else:
+                cell = np.zeros(act_idx.size, dtype=np.int16)
+                cell[in_b] = flat_grid[vx[in_b] * st_x + vy[in_b] * st_y + vz[in_b]]
+        else:
+            cell = flat_grid[vx * st_x + vy * st_y + vz]
 
-        cell = grid[vx, vy, vz]
-        if water_id_arr.size > 0:
-            is_water = np.isin(cell, water_id_arr)
-            water_tint_mask[active[is_water]] = True
-            solid = (cell > 0) & (~is_water)
+        if water_ids:
+            is_water = water_mask[cell]
+            if np.any(is_water):
+                water_tint_mask[act_idx[is_water]] = True
+            solid = occluder_mask[cell]
         else:
             solid = cell > 0
 
         if np.any(solid):
-            done = active[solid]
+            done = act_idx[solid]
             hit_id[done] = cell[solid]
-            hit_axis[done] = last_axis[done]
-            active = active[~solid]
-            if active.size == 0:
+            hit_axis[done] = cur_axis[solid]
+            hit_t[done] = cur_t[solid]
+            keep = ~solid
+            if not np.any(keep):
                 break
+            if step_idx % 4 == 0 or np.count_nonzero(keep) < act_idx.size * 0.85:
+                act_idx = act_idx[keep]
+                vx, vy, vz = vx[keep], vy[keep], vz[keep]
+                sx, sy, sz = sx[keep], sy[keep], sz[keep]
+                tx, ty, tz = tx[keep], ty[keep], tz[keep]
+                dx, dy, dz = dx[keep], dy[keep], dz[keep]
+                cur_axis = cur_axis[keep]
+                cur_t = cur_t[keep]
+            else:
+                # Park finished rays permanently out-of-bounds (`sx = 0`) until next compaction
+                vx[solid] = -1
+                sx[solid] = 0
 
-        tm = t_max_axis[active]
-        ax = np.argmin(tm, axis=1)
-        ar = np.arange(active.size)
-        hit_t[active] = tm[ar, ax]
-        last_axis[active] = ax.astype(np.int8)
-        vox[active, ax] += step[active, ax]
-        t_max_axis[active, ax] += t_delta[active, ax]
+        cx_m = (tx <= ty) & (tx <= tz)
+        cy_m = (~cx_m) & (ty <= tz)
+        cz_m = ~(cx_m | cy_m)
+        cur_t = np.where(cx_m, tx, np.where(cy_m, ty, tz))
+        cur_axis = np.where(cx_m, 0, np.where(cy_m, 1, 2)).astype(np.int8)
+        vx += sx * cx_m
+        vy += sy * cy_m
+        vz += sz * cz_m
+        tx += dx * cx_m
+        ty += dy * cy_m
+        tz += dz * cz_m
 
     valid = hit_id > 0
     if np.any(valid):
@@ -455,8 +504,11 @@ def raytrace_scene(
 
         s_orig = h_pos + normals * 0.03
         in_shadow = np.zeros(vi.size, dtype=bool)
+        unlit = np.flatnonzero(ndotl > 0.0)
         for st in np.linspace(0.35, 18.0, 28, dtype=np.float32):
-            sp = np.floor(s_orig + sun_dir[None, :] * st - bmin[None, :]).astype(np.int32)
+            if unlit.size == 0:
+                break
+            sp = np.floor(s_orig[unlit] + sun_dir[None, :] * st - bmin[None, :]).astype(np.int32)
             sb = (
                 (sp[:, 0] >= 0)
                 & (sp[:, 0] < gx)
@@ -465,12 +517,14 @@ def raytrace_scene(
                 & (sp[:, 2] >= 0)
                 & (sp[:, 2] < gz)
             )
-            chk = np.flatnonzero(sb & (~in_shadow))
-            if chk.size == 0:
+            if not np.any(sb):
                 continue
-            sc = grid[sp[chk, 0], sp[chk, 1], sp[chk, 2]]
-            occ = (sc > 0) & (~np.isin(sc, water_id_arr)) if water_id_arr.size > 0 else (sc > 0)
-            in_shadow[chk[occ]] = True
+            sub = unlit[sb]
+            sc = flat_grid[sp[sb, 0] * st_x + sp[sb, 1] * st_y + sp[sb, 2]]
+            occ = occluder_mask[sc]
+            if np.any(occ):
+                in_shadow[sub[occ]] = True
+                unlit = unlit[~in_shadow[unlit]]
 
         ao_occ = np.zeros(vi.size, dtype=np.float32)
         for ox, oy, oz in ((0.35, 0.35, 0.0), (-0.35, 0.35, 0.0), (0.0, 0.35, 0.35), (0.0, 0.35, -0.35)):
@@ -498,7 +552,7 @@ def raytrace_scene(
         ) * face_shade[:, None]
 
         if emissive_ids:
-            em = np.isin(h_id, np.array(list(emissive_ids), dtype=np.int16))
+            em = emissive_mask[h_id]
             light_rgb[em] = np.maximum(light_rgb[em], np.array([1.15, 1.08, 0.95], dtype=np.float32))
 
         lit_col = np.clip(base_col * light_rgb, 0.0, 1.0)
@@ -617,7 +671,7 @@ def render_voxel_shots(
         if title:
             img = annotate_banner(img, title, sub)
         p = out_dir / fname
-        img.save(p, optimize=True)
+        img.save(p, compress_level=3)
         written.append(p)
     return written
 
@@ -658,37 +712,3 @@ def render_world_previews(
         label_prefix=world_dir.name,
     )
 
-
-def main() -> None:
-    parser = argparse.ArgumentParser(description="Render 3D PNG previews directly from a Minecraft Anvil world save.")
-    parser.add_argument("world_dir", type=Path, help="Path to Minecraft world save folder (or region folder)")
-    parser.add_argument("-o", "--out", type=Path, default=Path("previews"), help="Output directory for PNG previews")
-    parser.add_argument("--dimension", default="minecraft:overworld", help="Dimension ID (default: minecraft:overworld)")
-    parser.add_argument(
-        "--bounds",
-        type=int,
-        nargs=6,
-        metavar=("X1", "Y1", "Z1", "X2", "Y2", "Z2"),
-        help="Optional 3D block bounding box filter",
-    )
-    parser.add_argument("--jar", type=Path, default=None, help="Path to Minecraft client .jar for block textures")
-    parser.add_argument("--width", type=int, default=1440)
-    parser.add_argument("--height", type=int, default=900)
-    args = parser.parse_args()
-
-    bounds_tuple = tuple(args.bounds) if args.bounds else None
-    paths = render_world_previews(
-        args.world_dir,
-        out_dir=args.out,
-        dimension=args.dimension,
-        bounds=bounds_tuple,  # type: ignore[arg-type]
-        jar_path=args.jar,
-        width=args.width,
-        height=args.height,
-    )
-    for p in paths:
-        print(f"Rendered: {p}")
-
-
-if __name__ == "__main__":
-    main()

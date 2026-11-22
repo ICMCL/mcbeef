@@ -56,6 +56,13 @@ class IntArray(list):
 class LongArray(list):
     tag_id = TAG_LONG_ARRAY
 
+    def __init__(self, items: Any = (), *, raw_be: bytes | None = None) -> None:
+        super().__init__(items)
+        self.raw_be = raw_be
+
+    def __bool__(self) -> bool:
+        return bool(self.raw_be) or super().__bool__()
+
 
 class ListTag:
     tag_id = TAG_LIST
@@ -108,9 +115,13 @@ def _write_payload(out: bytearray, tag: int, val: Any) -> None:
     elif tag == TAG_DOUBLE:
         out.extend(struct.pack(">d", float(val)))
     elif tag == TAG_BYTE_ARRAY:
-        out.extend(struct.pack(">i", len(val)))
-        if val:
-            out.extend(struct.pack(f">{len(val)}b", *(int(x) for x in val)))
+        if isinstance(val, (bytes, bytearray, memoryview)):
+            out.extend(struct.pack(">i", len(val)))
+            out.extend(val)
+        else:
+            out.extend(struct.pack(">i", len(val)))
+            if val:
+                out.extend(struct.pack(f">{len(val)}b", *(int(x) for x in val)))
     elif tag == TAG_STRING:
         _write_str(out, str(val))
     elif tag == TAG_LIST:
@@ -135,13 +146,23 @@ def _write_payload(out: bytearray, tag: int, val: Any) -> None:
             _write_payload(out, vt, v)
         out.append(TAG_END)
     elif tag == TAG_INT_ARRAY:
-        out.extend(struct.pack(">i", len(val)))
-        if val:
-            out.extend(struct.pack(f">{len(val)}i", *(int(x) for x in val)))
+        raw_b = getattr(val, "raw_be", None)
+        if raw_b is not None:
+            out.extend(struct.pack(">i", len(raw_b) // 4))
+            out.extend(raw_b)
+        else:
+            out.extend(struct.pack(">i", len(val)))
+            if val:
+                out.extend(struct.pack(f">{len(val)}i", *(int(x) for x in val)))
     elif tag == TAG_LONG_ARRAY:
-        out.extend(struct.pack(">i", len(val)))
-        if val:
-            out.extend(struct.pack(f">{len(val)}q", *(_to_s64(int(x)) for x in val)))
+        raw_b = getattr(val, "raw_be", None)
+        if raw_b is not None:
+            out.extend(struct.pack(">i", len(raw_b) // 8))
+            out.extend(raw_b)
+        else:
+            out.extend(struct.pack(">i", len(val)))
+            if val:
+                out.extend(struct.pack(f">{len(val)}q", *(_to_s64(int(x)) for x in val)))
     else:
         raise ValueError(f"Unsupported NBT tag id: {tag}")
 
@@ -234,9 +255,9 @@ def loads_nbt(buf: bytes | memoryview) -> dict[str, Any]:
         if t == TAG_LONG_ARRAY:
             n = struct.unpack_from(">i", mv, pos)[0]
             pos += 4
-            vals = list(struct.unpack_from(f">{n}q", mv, pos)) if n else []
+            raw_slice = bytes(mv[pos : pos + 8 * n]) if n else b""
             pos += 8 * n
-            return LongArray(vals)
+            return LongArray(raw_be=raw_slice)
         raise ValueError(f"Unknown NBT tag {t} at offset {pos}")
 
     root_tag = r_u8()

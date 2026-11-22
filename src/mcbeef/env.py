@@ -198,6 +198,20 @@ def _score_version_json(vjson: Path) -> tuple[int, int, float]:
     return (is_26_3, is_26, mtime)
 
 
+def _pick_best_version(roots: list[Path]) -> tuple[Path, Path] | None:
+    best: tuple[tuple[int, int, float], Path, Path] | None = None
+    for r in roots:
+        vdir = r / "versions"
+        if not vdir.is_dir():
+            continue
+        for vjson in vdir.glob("*/*.json"):
+            if vjson.with_suffix(".jar").is_file():
+                sc = _score_version_json(vjson)
+                if best is None or sc > best[0]:
+                    best = (sc, r, vjson)
+    return (best[1], best[2]) if best else None
+
+
 def find_default_jar(mc_root_hint: Path | None = None) -> Path:
     """Locate the best local Minecraft client `.jar` (explicit env/config -> 26.3+ profile -> newest `.jar`)."""
     ucfg = load_user_config()
@@ -208,28 +222,16 @@ def find_default_jar(mc_root_hint: Path | None = None) -> Path:
                 return p
 
     roots = [mc_root_hint.expanduser().resolve()] if mc_root_hint else discover_minecraft_roots()
-    best_pair: tuple[tuple[int, int, float], Path] | None = None
+    picked = _pick_best_version(roots)
+    if picked is not None:
+        return picked[1].with_suffix(".jar")
+
     for r in roots:
         vdir = r / "versions"
-        if not vdir.is_dir():
-            continue
-        for vjson in vdir.glob("*/*.json"):
-            jar = vjson.with_suffix(".jar")
-            if jar.is_file():
-                sc = _score_version_json(vjson)
-                if best_pair is None or sc > best_pair[0]:
-                    best_pair = (sc, jar)
-        if best_pair is None:
-            for jar in vdir.glob("*/*.jar"):
-                try:
-                    sc = (int("26.3" in jar.name), int("26." in jar.name), jar.stat().st_mtime)
-                except OSError:
-                    sc = (0, 0, 0.0)
-                if best_pair is None or sc > best_pair[0]:
-                    best_pair = (sc, jar)
-
-    if best_pair is not None:
-        return best_pair[1]
+        if vdir.is_dir():
+            jars = sorted(vdir.glob("*/*.jar"), key=lambda p: ("26.3" in p.name, p.stat().st_mtime), reverse=True)
+            if jars:
+                return jars[0]
 
     raise FileNotFoundError(
         "Could not auto-detect a local Minecraft client .jar. "
@@ -383,18 +385,9 @@ def detect_minecraft_env(
 
     if version_json is None:
         roots = [mc_root] if mc_root else discover_minecraft_roots()
-        best: tuple[tuple[int, int, float], Path, Path] | None = None
-        for r in roots:
-            vdir = r / "versions"
-            if not vdir.is_dir():
-                continue
-            for cand in vdir.glob("*/*.json"):
-                if cand.with_suffix(".jar").is_file():
-                    sc = _score_version_json(cand)
-                    if best is None or sc > best[0]:
-                        best = (sc, r, cand)
-        if best is not None:
-            _, mc_root, version_json = best
+        picked = _pick_best_version(roots)
+        if picked is not None:
+            mc_root, version_json = picked
 
     if version_json is None or mc_root is None:
         raise FileNotFoundError(
