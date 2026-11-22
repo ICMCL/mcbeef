@@ -174,7 +174,8 @@ def run_project_gametest(
             encoding="utf-8",
         )
         (f_ns / "function" / "setup.mcfunction").write_text(
-            f"# Zero-install auto-boot from {cfg.slug}/world .mca chunks\n",
+            f"# Zero-install auto-boot from {cfg.slug}/world .mca chunks\n"
+            "execute in minecraft:overworld run forceload add -48 -32 47 31\n",
             encoding="utf-8",
         )
 

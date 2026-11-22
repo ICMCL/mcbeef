@@ -123,8 +123,8 @@ Add `"mcbeef"` (or `"mcbeef.beet_plugin"`) to your `beet.json` pipeline:
 
 ## Bundled AI Skill
 
-This repository ships an Agent Skill at [`skills/mcbeef/SKILL.md`](./skills/mcbeef/SKILL.md) encoding:
-- Sightline-first parametric stadium/island modeling with `VoxelBuilder`;
-- Closed-loop visual verification (`mcbeef build` → inspect `previews/*.png` → refine);
+This repository ships an Agent Skill at [`skills/mcbeef/SKILL.md`](./skills/mcbeef/SKILL.md) (with progressive aesthetic reference [`skills/mcbeef/references/map-aesthetics.md`](./skills/mcbeef/references/map-aesthetics.md)) encoding:
+- Anti-shoebox procedural architecture laws (tapered cliff islands, sightline-first open-air overlooks, `60/25/10/5` material hierarchy, and 5 curated non-repeating theme palettes);
+- Closed-loop visual verification (`mcbeef build` / `mcbeef web` → inspect 3 camera angles → refine);
 - `26.3` UI anti-pitfalls (`wall_signboard_cmd` `billboard:"fixed"` anti-wall-clipping & `interpret:true` quote-free NBT text);
 - Mandatory headless vanilla `26.3` `mcbeef test` verification.

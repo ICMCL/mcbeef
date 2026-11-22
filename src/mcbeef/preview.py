@@ -33,6 +33,8 @@ SKIP_RENDER_BLOCKS = {
     "spruce_button",
     "polished_blackstone_button",
     "tripwire",
+    "lily_pad",
+    "pink_petals",
 }
 
 FOLIAGE_TINT_TEXTURES = {
