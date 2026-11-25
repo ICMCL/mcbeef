@@ -5,7 +5,6 @@ from collections import defaultdict
 import gzip
 from pathlib import Path
 import struct
-import time
 from typing import Any
 import zlib
 
@@ -25,6 +24,7 @@ from .nbt import (
     TAG_STRING,
     dumps_nbt,
     loads_nbt,
+    read_gzip_nbt,
     write_gzip_nbt,
 )
 
@@ -315,7 +315,6 @@ def write_voxels_to_regions(
         by_region[(rx, rz)].append((cx, cz))
 
     written_paths: list[Path] = []
-    now_ts = int(time.time())
 
     for (rx, rz), c_list in sorted(by_region.items()):
         mca_path = region_dir / f"r.{rx}.{rz}.mca"
@@ -330,20 +329,20 @@ def write_voxels_to_regions(
             old_bytes = mca_path.read_bytes()
             if len(old_bytes) >= 8192:
                 for idx in range(1024):
+                    loc = struct.unpack_from(">I", old_bytes, idx * 4)[0]
+                    if not loc:
+                        continue
+                    timestamps[idx] = struct.unpack_from(">I", old_bytes, 4096 + idx * 4)[0]
                     lcx, lcz = idx & 31, idx >> 5
                     if (lcx, lcz) in replacing:
                         continue
-                    loc = struct.unpack_from(">I", old_bytes, idx * 4)[0]
-                    ts = struct.unpack_from(">I", old_bytes, 4096 + idx * 4)[0]
-                    if loc:
-                        off = (loc >> 8) * 4096
-                        cnt = loc & 0xFF
-                        raw_slice = old_bytes[off : off + cnt * 4096]
-                        if len(raw_slice) == cnt * 4096:
-                            locations[idx] = (next_sector << 8) | cnt
-                            timestamps[idx] = ts
-                            sector_blobs.extend(raw_slice)
-                            next_sector += cnt
+                    off = (loc >> 8) * 4096
+                    cnt = loc & 0xFF
+                    raw_slice = old_bytes[off : off + cnt * 4096]
+                    if len(raw_slice) == cnt * 4096:
+                        locations[idx] = (next_sector << 8) | cnt
+                        sector_blobs.extend(raw_slice)
+                        next_sector += cnt
 
         for cx, cz in sorted(c_list):
             chunk_nbt = _build_chunk_nbt(cx, cz, chunks[(cx, cz)], biome=biome, data_version=data_version)
@@ -357,7 +356,6 @@ def write_voxels_to_regions(
 
             idx = (cx & 31) + (cz & 31) * 32
             locations[idx] = (next_sector << 8) | sector_count
-            timestamps[idx] = now_ts
             sector_blobs.extend(padded_chunk)
             next_sector += sector_count
 
@@ -503,7 +501,8 @@ def write_world_save(
     """Create or update a complete Minecraft 26.3 (`DataVersion 5023`) void world save with pre-built `.mca` chunks."""
     world_dir.mkdir(parents=True, exist_ok=True)
     enabled_packs = ["vanilla"] + [f"file/{name}" for name in (datapack_names or [])]
-    now_ms = int(time.time() * 1000)
+    level_path = world_dir / "level.dat"
+    last_played = read_gzip_nbt(level_path)["Data"].get("LastPlayed", 0) if level_path.is_file() else 0
 
     # 1. level.dat
     level_dat = {
@@ -523,7 +522,7 @@ def write_world_save(
             "allowCommands": Byte(1),
             "GameType": Int(2),  # Adventure mode by default; commands enabled for Creative editing
             "Time": Long(noon_ticks),
-            "LastPlayed": Long(now_ms),
+            "LastPlayed": Long(last_played),
             "difficulty_settings": {
                 "difficulty": "normal",
                 "hardcore": Byte(0),
@@ -544,7 +543,7 @@ def write_world_save(
             },
         }
     }
-    write_gzip_nbt(world_dir / "level.dat", level_dat)
+    write_gzip_nbt(level_path, level_dat)
 
     # 2. data/minecraft/*.dat (26.x world settings, gamerules, noon clock, clear weather)
     mc_data = world_dir / "data" / "minecraft"
