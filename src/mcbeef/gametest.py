@@ -156,6 +156,11 @@ def run_project_gametest(
                 raise ValueError(f"Invalid datapack ZIP generated for {cfg.slug}")
 
         shutil.copyfile(cfg.root / "pack.mcmeta", fixture / "pack.mcmeta")
+        # Optional per-project overrides: tests/gametest.json = {"max_ticks": 800, "setup_ticks": 30, "timeout_sec": 300}
+        overrides: dict = {}
+        gt_cfg = cfg.root / "tests" / "gametest.json"
+        if gt_cfg.is_file():
+            overrides = json.loads(gt_cfg.read_text(encoding="utf-8"))
         (f_ns / "test_instance" / "rules.json").write_text(
             json.dumps(
                 {
@@ -163,8 +168,8 @@ def run_project_gametest(
                     "environment": f"{test_ns}:rules",
                     "function": f"{test_ns}:player",
                     "structure": "minecraft:empty",
-                    "max_ticks": 60,
-                    "setup_ticks": 30,
+                    "max_ticks": int(overrides.get("max_ticks", 60)),
+                    "setup_ticks": int(overrides.get("setup_ticks", 30)),
                 }
             ),
             encoding="utf-8",
@@ -216,7 +221,8 @@ def run_project_gametest(
             "--universe",
             str(work / "world"),
         ]
-        run = subprocess.run(cmd, cwd=work, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, timeout=timeout_sec)
+        run = subprocess.run(cmd, cwd=work, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+                             timeout=int(overrides.get("timeout_sec", timeout_sec)))
         log = run.stdout.decode("utf-8", errors="replace")
 
         has_ok = (f"{tag_upper}_RULES_OK" in log and f"{tag_upper}_PLAYER_OK" in log) if custom_java else ("MC_RULES_OK" in log)
